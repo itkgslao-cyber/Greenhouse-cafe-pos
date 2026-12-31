@@ -1583,6 +1583,7 @@ body{font-family:'Noto Sans Lao','IBM Plex Sans Thai',sans-serif;background:var(
           <button class="btn btn-primary" id="rtab-summary" onclick="switchRptTab('summary',this)" style="font-size:13px;padding:7px 18px">📊 ສະຫຼຸບລວມ</button>
           <button class="btn btn-ghost"   id="rtab-expense" onclick="switchRptTab('expense',this)" style="font-size:13px;padding:7px 18px;border:none;box-shadow:none">💸 ລາຍຮັບ/ລາຍຈ່າຍ</button>
           <button class="btn btn-ghost"   id="rtab-consign" onclick="switchRptTab('consign',this)" style="font-size:13px;padding:7px 18px;border:none;box-shadow:none">🏷️ ຝາກຂາຍ</button>
+          <button class="btn btn-ghost"   id="rtab-split" onclick="switchRptTab('split',this)" style="font-size:13px;padding:7px 18px;border:none;box-shadow:none">📈 ກຳໄລແຍກສ່ວນ</button>
         </div>
 
         <!-- ══ TAB: SUMMARY ══ -->
@@ -1783,6 +1784,22 @@ body{font-family:'Noto Sans Lao','IBM Plex Sans Thai',sans-serif;background:var(
               <tbody id="consign-payout-tbody"></tbody>
             </table>
           </div>
+        </div>
+
+        <!-- ══ TAB: ກຳໄລແຍກສ່ວນ ══ -->
+        <div id="rpt-tab-split" class="hidden">
+          <div class="card" style="margin-bottom:14px;padding:12px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <button class="btn btn-ghost btn-sm" onclick="splitMove(-1)" aria-label="ກ່ອນໜ້າ">‹</button>
+            <div id="split-label" style="font-size:16px;font-weight:800;min-width:110px;text-align:center"></div>
+            <button class="btn btn-ghost btn-sm" onclick="splitMove(1)" aria-label="ຕໍ່ໄປ">›</button>
+            <input type="date" id="split-date" class="form-input" style="width:auto" onchange="splitPick(this.value)" aria-label="ເລືອກວັນທີ">
+            <div style="display:flex;gap:6px;margin-left:auto">
+              <button class="btn btn-ghost btn-sm" id="split-m-day" onclick="splitSet('day')">ລາຍວັນ</button>
+              <button class="btn btn-primary btn-sm" id="split-m-month" onclick="splitSet('month')">ລາຍເດືອນ</button>
+              <button class="btn btn-ghost btn-sm" id="split-m-year" onclick="splitSet('year')">ລາຍປີ</button>
+            </div>
+          </div>
+          <div id="split-body"></div>
         </div>
 
         <!-- ══ TAB: P&L MONTHLY ══ -->
@@ -6580,9 +6597,110 @@ function renderReportsView(){
 }
 function renderReports(){ renderReportsView(); } // alias for legacy calls
 
+/* ================================================================
+   TAB: ກຳໄລແຍກສ່ວນ (ໜ້າຮ້ານ / ຝາກຂາຍ) — ອ່ານຢ່າງດຽວ, ບໍ່ບັນທຶກຫຍັງ
+   ວິທີຄິດຄືກັບແຖບ "ສະຫຼຸບກຳໄລ" ໃນ Google Sheet
+================================================================ */
+// ລາຍຈ່າຍທີ່ເປັນຕົ້ນທຶນສິນຄ້າໜ້າຮ້ານ (ໝວດອື່ນ = ລາຍຈ່າຍລວມ ແບ່ງຕາມສັດສ່ວນລາຍຮັບ)
+const SPLIT_DIRECT = ['ingredient','ingr_pack','coffee_bean','spice','rice','cooking_gas','water','buy_resale'];
+const SPLIT_MN = ['ມ.ກ','ກ.ພ','ມ.ນ','ມ.ສ','ພ.ພ','ມິ.ຖ','ກ.ລ','ສ.ຫ','ກ.ຍ','ຕ.ລ','ພ.ຈ','ທ.ວ'];
+let splitMode = 'month';           // day | month | year
+let splitDate = null;              // YYYY-MM-DD
+function splitLocal(d){ const p=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; }
+function splitKey(){ if(!splitDate) splitDate=splitLocal(new Date()); return splitDate.slice(0,{day:10,month:7,year:4}[splitMode]); }
+function splitCalc(key, bills, expenses){
+  const r={fSale:0,cSale:0,cPay:0,direct:0,shared:0,bills:0,F:{},C:{},E:{}};
+  (bills||[]).forEach(b=>{
+    if(!b || b.voided || !(b.date||'').startsWith(key)) return;
+    r.bills++;
+    let con=0;
+    (b.items||[]).forEach(i=>{
+      const q=Number(i.q!=null?i.q:i.qty)||1, p=Number(i.p!=null?i.p:i.price)||0, isC=i.cc!==undefined, cc=Number(i.cc)||0;
+      const box=isC?r.C:r.F, n=String(i.n||i.name||'—').trim(), x=box[n]||(box[n]={q:0,s:0,c:0});
+      x.q+=q; x.s+=p*q; x.c+=cc*q;
+      if(isC) con+=p*q;
+    });
+    r.cSale+=con; r.cPay+=Number(b.consignTotal)||0;
+    r.fSale+=(Number(b.total)||0)-(Number(b.vat)||0)-con;   // ສ່ວນຫຼຸດຫັກຈາກໜ້າຮ້ານ
+  });
+  (expenses||[]).forEach(e=>{
+    if(!e || !(e.date||'').startsWith(key)) return;
+    const a=Number(e.amount)||0; r.E[e.cat]=(r.E[e.cat]||0)+a;
+    if(SPLIT_DIRECT.includes(e.cat)) r.direct+=a; else r.shared+=a;
+  });
+  r.cNet=r.cSale-r.cPay; r.income=r.fSale+r.cNet;
+  r.fGross=r.fSale-r.direct; r.cGross=r.cNet; r.gross=r.fGross+r.cGross;
+  r.w=r.income>0?r.fSale/r.income:0;                        // % ແບ່ງລາຍຈ່າຍລວມ
+  r.fProfit=r.fGross-r.shared*r.w; r.cProfit=r.cGross-r.shared*(1-r.w); r.profit=r.gross-r.shared;
+  return r;
+}
+function splitSet(mode){ splitMode=mode; renderSplitTab(); }
+function splitMove(n){
+  splitKey(); const d=new Date(splitDate+'T00:00:00');
+  if(splitMode==='day') d.setDate(d.getDate()+n);
+  else { d.setDate(1); if(splitMode==='month') d.setMonth(d.getMonth()+n); else d.setFullYear(d.getFullYear()+n); }
+  splitDate=splitLocal(d); renderSplitTab();
+}
+function splitPick(v){ if(v){ splitDate=v; renderSplitTab(); } }
+function renderSplitTab(){
+  const el=document.getElementById('split-body'); if(!el) return;
+  const key=splitKey(), r=splitCalc(key,BILLS,EXPENSES), CF='#2B7FD4', CC='#E07B1A', CT='#12355B', NG='#C2571A';
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const m=n=>{ n=Math.round(n); return n<0?'(₭'+Math.abs(n).toLocaleString()+')':'₭'+n.toLocaleString(); };
+  const pc=(a,b)=>b>0?(a/b*100).toFixed(1)+'%':'—', ok=r.profit>0&&r.fProfit>=0&&r.cProfit>=0;
+  const noPay=!r.E.payroll, NET=noPay?'ກຳໄລ (ຍັງບໍ່ຫັກເງິນເດືອນ)':'ກຳໄລສຸດທິ';
+  const [Y,M,D]=(splitDate).split('-').map(Number);
+  document.getElementById('split-label').textContent=splitMode==='year'?'ປີ '+Y:splitMode==='month'?SPLIT_MN[M-1]+' '+Y:D+' '+SPLIT_MN[M-1]+' '+Y;
+  document.getElementById('split-date').value=splitDate;
+  ['day','month','year'].forEach(k=>{ const b=document.getElementById('split-m-'+k); if(b) b.className='btn btn-sm '+(k===splitMode?'btn-primary':'btn-ghost'); });
+  if(!r.bills && !(r.direct+r.shared)){ el.innerHTML='<div class="card" style="text-align:center;padding:48px 20px;color:var(--t2)">ບໍ່ມີບິນ ຫຼື ລາຍຈ່າຍ ໃນຊ່ວງນີ້</div>'; return; }
+  const card=(t,v,share,g,c)=>`<div class="card" style="padding:18px;text-align:center;border-top:4px solid ${c}"><div style="font-size:13px;font-weight:700;color:var(--t2)">${t}</div>
+    <div style="font-size:26px;font-weight:900;color:${v<0?'var(--c-red)':c};margin:6px 0 2px">${m(v)}</div><div style="font-size:14px;font-weight:800;color:${c}">${share}</div>
+    <div style="font-size:12px;color:var(--t2);margin-top:4px">ກ່ອນຫັກລາຍຈ່າຍລວມ ${m(g)}</div></div>`;
+  const sh=(a)=>ok?pc(a,r.profit):'—';
+  // ຕາຕະລາງຄິດໄລ່
+  const tr=(t,a,b,c,o={})=>`<tr style="${o.bg?'background:var(--panel-bg3);':''}${o.b?'font-weight:800;':''}color:${o.c||'var(--t1)'}"><td style="padding:8px 10px;border-bottom:1px solid var(--bdr)">${t}</td>${[a,b,c].map(x=>`<td style="padding:8px 10px;border-bottom:1px solid var(--bdr);text-align:right;white-space:nowrap">${typeof x==='number'?(x?m(x):'–'):x}</td>`).join('')}</tr>`;
+  const calc=`<div class="card" style="padding:0;overflow:auto"><div class="card-title" style="padding:14px 16px">ຄິດໄລ່ແນວໃດ</div><table style="width:100%;border-collapse:collapse;font-size:13px">
+    <tr style="font-size:12px;color:var(--t2)"><th style="padding:6px 10px;text-align:left"></th><th style="padding:6px 10px;text-align:right;color:${CF}">ໜ້າຮ້ານ</th><th style="padding:6px 10px;text-align:right;color:${CC}">ຝາກຂາຍ</th><th style="padding:6px 10px;text-align:right">ລວມ</th></tr>
+    ${tr('ຍອດຂາຍ',r.fSale,r.cSale,r.fSale+r.cSale)}${tr('ຫັກ ຈ່າຍຄືນຜູ້ຝາກ',0,r.cPay,r.cPay,{c:NG})}${tr('ຫັກ ຕົ້ນທຶນສິນຄ້າໜ້າຮ້ານ',r.direct,0,r.direct,{c:NG})}
+    ${tr('ກຳໄລກ່ອນຫັກລາຍຈ່າຍລວມ',r.fGross,r.cGross,r.gross,{b:1,bg:1})}${tr('ຫັກ ລາຍຈ່າຍລວມ ('+pc(r.w,1)+' / '+pc(1-r.w,1)+')',r.shared*r.w,r.shared*(1-r.w),r.shared,{c:NG})}
+    ${tr(NET,r.fProfit,r.cProfit,r.profit,{b:1,bg:1})}${tr('ສ່ວນແບ່ງ',sh(r.fProfit),sh(r.cProfit),ok?'100%':'—',{c:'var(--t2)'})}</table></div>`;
+  // ວົງສັດສ່ວນ (ຖ້າມີສ່ວນໃດຂາດທຶນ ບໍ່ແຕ້ມ)
+  const deg=ok?r.fProfit/r.profit*360:0, key2=(c,t,v)=>`<div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:12px;height:12px;border-radius:3px;background:${c}"></span>${t} <b style="margin-left:auto">${v}</b></div>`;
+  const ring=`<div class="card" style="padding:16px"><div class="card-title" style="margin-bottom:14px">ກຳໄລ ມາຈາກສ່ວນໃດ</div>${ok?`<div role="img" aria-label="ໜ້າຮ້ານ ${sh(r.fProfit)} ຝາກຂາຍ ${sh(r.cProfit)}" style="width:170px;height:170px;border-radius:50%;margin:0 auto 16px;background:conic-gradient(${CC} 0 ${360-deg}deg,${CF} ${360-deg}deg 360deg);display:flex;align-items:center;justify-content:center"><div style="width:102px;height:102px;border-radius:50%;background:var(--panel-bg);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--t2)">ກຳໄລ</div></div>
+    ${key2(CF,'ໜ້າຮ້ານ',sh(r.fProfit))}<div style="height:6px"></div>${key2(CC,'ຝາກຂາຍ',sh(r.cProfit))}`:'<div style="color:var(--t2);font-size:13px;padding:40px 10px;text-align:center">ມີສ່ວນທີ່ຂາດທຶນ ຈຶ່ງບໍ່ສະແດງເປັນ %.<br>ເບິ່ງຕົວເລກໃນຕາຕະລາງ.</div>'}</div>`;
+  // ກຣາຟລາຍຮັບ: ປີ → 12 ເດືອນ, ເດືອນ → ແຕ່ລະວັນ
+  let chart='';
+  if(splitMode!=='day'){
+    const N=splitMode==='year'?12:new Date(Y,M,0).getDate(), p2=n=>String(n).padStart(2,'0');
+    const pts=Array.from({length:N},(_,i)=>{ const x=splitCalc(key+'-'+p2(i+1),BILLS,[]); return {l:splitMode==='year'?SPLIT_MN[i]:i+1,a:Math.max(0,x.fSale),b:Math.max(0,x.cNet)}; });
+    const mx=Math.max(1,...pts.map(p=>Math.max(p.a,p.b))), big=v=>v>=1e6?(v/1e6).toFixed(1):v>0?(v/1e6).toFixed(2):'';
+    const bar=(v,c)=>`<div title="${m(v)}" style="flex:1;max-width:26px;display:flex;flex-direction:column;justify-content:flex-end;height:100%">${splitMode==='year'?`<span style="font-size:10px;text-align:center;color:var(--t2)">${big(v)}</span>`:''}<div style="height:${(v/mx*85).toFixed(1)}%;background:${c};border-radius:3px 3px 0 0"></div></div>`;
+    chart=`<div class="card" style="padding:16px;margin-bottom:14px"><div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px"><div class="card-title">ລາຍຮັບແຕ່ລະ${splitMode==='year'?'ເດືອນ (ລ້ານກີບ)':'ວັນ'}</div>
+      <span style="font-size:12px;color:var(--t2)"><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${CF}"></i> ໜ້າຮ້ານ &nbsp; <i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${CC}"></i> ຝາກຂາຍ (ຫຼັງຈ່າຍຄືນ)</span></div>
+      <div style="overflow-x:auto"><div style="min-width:${N*(splitMode==='year'?52:22)}px"><div style="display:flex;height:190px;border-bottom:1px solid var(--bdr2)">${pts.map(p=>`<div style="flex:1;display:flex;gap:2px;justify-content:center;padding:0 2px">${bar(p.a,CF)}${bar(p.b,CC)}</div>`).join('')}</div>
+      <div style="display:flex">${pts.map(p=>`<div style="flex:1;text-align:center;font-size:11px;color:var(--t2);padding-top:5px">${p.l}</div>`).join('')}</div></div></div></div>`;
+  }
+  // ທຸກລາຍການ
+  const list=(t,c,heads,rows,foot)=>`<div class="card" style="padding:0;overflow:hidden"><div style="background:${c};color:#fff;font-weight:800;font-size:14px;padding:11px 14px">${t} (${rows.length})</div><div style="max-height:460px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px">
+    <tr>${heads.map((h,i)=>`<th style="position:sticky;top:0;background:var(--panel-bg3);color:var(--t2);padding:7px 9px;text-align:${i?'right':'left'};white-space:nowrap">${h}</th>`).join('')}</tr>
+    ${rows.map(x=>`<tr>${x.map((v,i)=>`<td style="padding:7px 9px;border-bottom:1px solid var(--bdr);text-align:${i?'right':'left'};${i?'white-space:nowrap;':''}${i===x.length-1?'font-weight:700;':''}">${v}</td>`).join('')}</tr>`).join('')}
+    <tr style="font-weight:800;background:var(--panel-bg3)">${foot.map((v,i)=>`<td style="padding:9px;text-align:${i?'right':'left'};white-space:nowrap">${v}</td>`).join('')}</tr></table></div></div>`;
+  const F=Object.entries(r.F).sort((a,b)=>b[1].s-a[1].s), C=Object.entries(r.C).sort((a,b)=>(b[1].s-b[1].c)-(a[1].s-a[1].c)), E=Object.entries(r.E).sort((a,b)=>b[1]-a[1]), sum=(a,f)=>a.reduce((s,x)=>s+f(x[1]),0);
+  const red=v=>v<0?`<span style="color:var(--c-red)">${m(v)}</span>`:m(v), fs=sum(F,x=>x.s), es=r.direct+r.shared;
+  const lists=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:start">
+    ${list('ສິນຄ້າໜ້າຮ້ານ',CF,['ສິນຄ້າ','ຈຳນວນ','%','ຍອດຂາຍ'],F.map(([n,x],i)=>[(i+1)+'. '+esc(n),x.q.toLocaleString(),pc(x.s,fs),m(x.s)]),['ລວມ',sum(F,x=>x.q).toLocaleString(),'',m(fs)])}
+    ${list('ສິນຄ້າຝາກຂາຍ',CC,['ສິນຄ້າ','ຈຳນວນ','ຍອດຂາຍ','ກຳໄລ'],C.map(([n,x],i)=>[(i+1)+'. '+esc(n),x.q.toLocaleString(),m(x.s),red(x.s-x.c)]),['ລວມ',sum(C,x=>x.q).toLocaleString(),m(sum(C,x=>x.s)),m(sum(C,x=>x.s-x.c))])}
+    ${list('ລາຍຈ່າຍ',CT,['ໝວດ','%','ຍອດ'],E.map(([k,v],i)=>[(i+1)+'. '+esc((EXP_CATS[k]||{}).label||k||'—')+(SPLIT_DIRECT.includes(k)?` <span style="color:${CF};font-size:11px">ໜ້າຮ້ານ</span>`:''),pc(v,es),m(v)]),['ລວມ','',m(es)])}</div>`;
+  const warn=splitMode!=='day' && noPay ? `<div class="card" style="margin-bottom:14px;padding:12px 16px;border-left:4px solid var(--c-amber);border-radius:0;font-size:13px">⚠️ ຊ່ວງນີ້ຍັງບໍ່ມີ<b>ຄ່າເງິນເດືອນ</b>ໃນແອັບ. ກຳໄລທີ່ສະແດງຈຶ່ງສູງກວ່າຄວາມຈິງ. ຕົວເລກທາງການໃຫ້ເບິ່ງໃນ Google Sheet.</div>` : '';
+  el.innerHTML=warn+`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:14px">${card('ຂາຍໜ້າຮ້ານ — '+NET,r.fProfit,sh(r.fProfit),r.fGross,CF)}${card('ຝາກຂາຍ — '+NET,r.cProfit,sh(r.cProfit),r.cGross,CC)}${card('ລວມ — '+NET,r.profit,pc(r.profit,r.income)+' ຂອງລາຍຮັບ',r.gross,CT)}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:14px">${calc}${ring}</div>${chart}${lists}`;
+}
+
+
 function switchRptTab(tab, el){
   currentRptTab = tab;
-  ['summary','expense','consign'].forEach(t=>{
+  ['summary','expense','consign','split'].forEach(t=>{
     document.getElementById(`rpt-tab-${t}`)?.classList.toggle('hidden', t!==tab);
   });
   document.querySelectorAll('#view-reports .btn').forEach(b=>{
@@ -6599,12 +6717,13 @@ function switchRptTab(tab, el){
   const isCashier = S.user?.role==='cashier'; // view-only: no add/edit, no CSV export
   if(addBtn)    addBtn.style.display    = (tab==='expense' && !isCashier) ? '' : 'none';
   if(addIncBtn) addIncBtn.style.display = (tab==='expense' && !isCashier) ? '' : 'none';
-  if(exportBtn) exportBtn.style.display = (tab!=='consign' && !isCashier) ? '' : 'none';
+  if(exportBtn) exportBtn.style.display = (tab!=='consign' && tab!=='split' && !isCashier) ? '' : 'none';
   if(payoutBtn) payoutBtn.style.display = (tab==='consign' && !isCashier) ? '' : 'none';
 
   if(tab==='summary') renderSummaryTab();
   if(tab==='expense') renderExpenseTab();
   if(tab==='consign') renderConsignTab();
+  if(tab==='split') renderSplitTab();
 }
 
 /* ================================================================
